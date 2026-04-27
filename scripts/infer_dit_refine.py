@@ -13,7 +13,8 @@ from ultrashape.rembg import BackgroundRemover
 from ultrashape.utils.misc import instantiate_from_config
 from ultrashape.surface_loaders import SharpEdgeSurfaceLoader
 from ultrashape.utils import voxelize_from_point
-from ultrashape.pipelines import UltraShapePipeline 
+from ultrashape.pipelines import UltraShapePipeline
+from ultrashape.toma import apply_toma, reset_toma_state
 
 def load_models(config_path, ckpt_path, device='cuda'):
 
@@ -61,7 +62,26 @@ def run_inference(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     components, config = load_models(args.config, args.ckpt, device)
-    
+
+    if args.toma:
+        merge_layers = None
+        if args.toma_layers:
+            merge_layers = [int(i) for i in args.toma_layers.split(",") if i.strip()]
+        apply_toma(
+            components['dit'],
+            ratio=args.toma_ratio,
+            num_stripes=args.toma_stripes,
+            recompute_every=args.toma_recompute_every,
+            merge_layers=merge_layers,
+        )
+        reset_toma_state(components['dit'])
+        state = components['dit']._toma_state
+        print(
+            f"[ToMA] enabled  ratio={state.ratio}  num_stripes={state.num_stripes}  "
+            f"recompute_every={state.recompute_every}  "
+            f"merge_layers={sorted(state.merge_layers)}"
+        )
+
     pipeline = UltraShapePipeline(
         vae=components['vae'],
         model=components['dit'],
@@ -136,6 +156,13 @@ if __name__ == "__main__":
     parser.add_argument("--octree_res", type=int, default=1024, help="Marching Cubes resolution")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument("--remove_bg", action="store_true", help="Force remove background")
+
+    # ───────── ToMA flags ─────────
+    parser.add_argument("--toma", action="store_true", help="Enable ToMA token merging in the DiT")
+    parser.add_argument("--toma_ratio", type=float, default=0.5, help="Fraction of latent tokens to merge")
+    parser.add_argument("--toma_stripes", type=int, default=32, help="Number of 1D stripes for facility location")
+    parser.add_argument("--toma_recompute_every", type=int, default=3, help="Recompute merge matrices every N steps")
+    parser.add_argument("--toma_layers", type=str, default="", help="Comma-separated block indices to merge (default: middle blocks)")
 
     args = parser.parse_args()
     
