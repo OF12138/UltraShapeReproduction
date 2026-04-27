@@ -42,7 +42,6 @@ from einops import rearrange
 from .moe_layers import MoEBlock
 from ...utils import logger, synchronize_timer, smart_load_model
 
-from flash_attn import flash_attn_varlen_func
 
 
 def modulate(x, shift, scale):
@@ -190,41 +189,16 @@ class CrossAttention(nn.Module):
         k = self.k_norm(k)
 
         if has_padding:
-            seqlens_k = y_mask.sum(dim=1).int()
-            q_flat = q.reshape(-1, self.num_heads, self.head_dim)
-            
-            # For k, v: only keep valid tokens (remove padding)
-            # Create indices for valid tokens
-            valid_indices = []
-            cu_seqlens_k = [0]
-            for i in range(b):
-                valid_len = seqlens_k[i].item()
-                batch_indices = torch.arange(valid_len, device=y.device) + i * s2
-                valid_indices.append(batch_indices)
-                cu_seqlens_k.append(cu_seqlens_k[-1] + valid_len)
-            
-            valid_indices = torch.cat(valid_indices)
-            k_flat = k.reshape(b * s2, self.num_heads, self.head_dim)[valid_indices]  # [total_k, h, d]
-            v_flat = v.reshape(b * s2, self.num_heads, self.head_dim)[valid_indices]  # [total_k, h, d]
-            
-            # Create cumulative sequence lengths
-            cu_seqlens_q = torch.arange(0, (b + 1) * s1, s1, dtype=torch.int32, device=x.device)
-            cu_seqlens_k = torch.tensor(cu_seqlens_k, dtype=torch.int32, device=x.device)
-            
-            # Call flash attention varlen
-            q_flat = q_flat.to(torch.bfloat16)
-            k_flat = k_flat.to(torch.bfloat16)
-            v_flat = v_flat.to(torch.bfloat16)
-
-            context = flash_attn_varlen_func(
-                q_flat, k_flat, v_flat,
-                cu_seqlens_q, cu_seqlens_k,
-                s1, seqlens_k.max().item(),
-                dropout_p=0.0,
-                softmax_scale=None,
-                causal=False
-            )
-            context = context.reshape(b, s1, -1)
+            # Use SDPA with a boolean key-padding mask (True = keep, False = mask out)
+            # q/k/v shapes: [b, s, h, d] -> [b, h, s, d] for SDPA
+            q_t = rearrange(q, 'b n h d -> b h n d')
+            k_t = rearrange(k, 'b n h d -> b h n d')
+            v_t = rearrange(v, 'b n h d -> b h n d')
+            # attn_mask: [b, 1, 1, s2], True where valid
+            attn_mask = y_mask[:, None, None, :]  # broadcast over heads and query positions
+            context = F.scaled_dot_product_attention(
+                q_t, k_t, v_t, attn_mask=attn_mask
+            ).transpose(1, 2).reshape(b, s1, -1)
         else:
             with torch.backends.cuda.sdp_kernel(
                 enable_flash=True,

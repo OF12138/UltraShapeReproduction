@@ -19,12 +19,20 @@
 # fine-tuning enabling code and other elements of the foregoing made publicly available
 # by Tencent in accordance with TENCENT HUNYUAN COMMUNITY LICENSE AGREEMENT.
 
+import os
+
 from PIL import Image
 from rembg import remove, new_session
+
+_REMBG_MODEL_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'models', 'u2net'
+)
 
 
 class BackgroundRemover():
     def __init__(self):
+        os.environ.setdefault('U2NET_HOME', _REMBG_MODEL_DIR)
         self.session = new_session()
 
     def __call__(self, image: Image.Image):

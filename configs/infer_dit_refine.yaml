@@ -55,7 +55,7 @@ model:
         main_image_encoder:
             type: DinoImageEncoder 
             kwargs:
-                version: 'facebook/dinov2-large' 
+                version: 'models/dinov2-large'
                 image_size: 1022
                 use_cls_token: true
         
